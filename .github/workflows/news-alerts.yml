@@ -75,7 +75,7 @@ jobs:
           PROBE: ${{ inputs.probe }}
           PROBE_CHARS: "1500"
           NEWS_FILE: ${{ github.ref == 'refs/heads/main' && 'news-data/news.json' || '' }}
-        run: python3 tools/news_alerts.py
+        run: python3 -u tools/news_alerts.py
       - name: Save memory
         if: success() && !inputs.check_sources && !inputs.send_test && !inputs.probe && !inputs.backfill
         uses: actions/cache/save@v4

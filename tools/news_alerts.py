@@ -383,6 +383,19 @@ FEEDS = [
      "context": "Canada federal Parliament bill", "url": "https://www.parl.ca/legisinfo/en/bills/rss"},
     {"id": "bank-of-canada", "name": "Bank of Canada", "official": True, "title_only": True,
      "context": "Canada", "url": "https://www.bankofcanada.ca/content_type/press-releases/feed/"},
+    # Direct feeds from the big newsrooms. A story reaches a feed within a minute or two of publication,
+    # while a search engine can take half an hour to list it, so these make alerts faster.
+    {"id": "ctv-politics", "name": "CTV News", "url": "https://www.ctvnews.ca/arc/outboundfeeds/rss/category/politics/?outputType=xml"},
+    {"id": "ctv-business", "name": "CTV News", "url": "https://www.ctvnews.ca/arc/outboundfeeds/rss/category/business/?outputType=xml"},
+    {"id": "bnn", "name": "BNN Bloomberg", "url": "https://www.bnnbloomberg.ca/arc/outboundfeeds/rss/"},
+    {"id": "global-politics", "name": "Global News", "url": "https://globalnews.ca/politics/feed/"},
+    {"id": "global-canada", "name": "Global News", "url": "https://globalnews.ca/canada/feed/"},
+    {"id": "cbc-top", "name": "CBC", "url": "https://www.cbc.ca/webfeed/rss/rss-topstories"},
+    {"id": "cbc-canada", "name": "CBC", "url": "https://www.cbc.ca/webfeed/rss/rss-canada"},
+    {"id": "globe-canada", "name": "The Globe and Mail", "title_only": True,
+     "url": "https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/canada/"},
+    {"id": "national-observer", "name": "Canada's National Observer", "url": "https://www.nationalobserver.com/front/rss"},
+    {"id": "the-logic", "name": "The Logic", "url": "https://thelogic.co/feed/"},
     # --- Added after a sweep for blind spots (each address was checked from the runner first) ---
     # French-language press. "lang" sends these through the French word lists in FR_TOPICS.
     {"id": "lapresse-sante", "name": "La Presse", "lang": "fr", "url": "https://www.lapresse.ca/actualites/sante/rss"},
@@ -486,7 +499,7 @@ LEVELS = {5: ("CRITICAL", "rotating_light"), 4: ("HIGH", "red_circle"),
 # Outlets known to be reliable. Stories from other outlets lose one level and are
 # only sent if they still reach NOTABLE (3), which keeps out aggregator/spam sites.
 TRUSTED_SOURCES = re.compile(
-    r"\bcbc\b|radio-canada|globe and mail|reuters|canadian press|\bctv|cp24|global news|toronto star|"
+    r"\bcbc\b|radio-canada|globe and mail|reuters|canadian press|\bctv|cp24|global news|toronto star|national observer|the logic|"
     r"financial post|national post|ottawa citizen|windsor star|montreal gazette|vancouver sun|calgary herald|"
     r"edmonton journal|bnn|bloomberg|associated press|^ap$|ap news|wall street journal|new york times|"
     r"washington post|financial times|\bbbc\b|\bcnbc\b|\bcnn\b|politico|hill times|ipolitics|"
@@ -551,6 +564,7 @@ SIMILAR_HOURS = 7 * 24   # a story similar to one sent in the last week is old n
 SIMILARITY = 0.5
 MAX_PER_RUN = 10
 MAX_PER_SOURCE_PER_RUN = 3   # a source that publishes a batch at once gets a few alerts, the rest in one summary
+LATE_MINUTES = 30
 ALERT_MIN_LEVEL = int(os.environ.get("ALERT_MIN_LEVEL") or 3)   # 3 = NOTABLE; set 2 to be notified of FYI stories too
 
 GN = "https://news.google.com/rss/search?hl=en-CA&gl=CA&ceid=CA:en&q="
@@ -563,16 +577,27 @@ canada canadian canadians ontario u s us""".split())
 
 
 # ------------------------------- fetching -----------------------------------
-def fetch(url: str, tries: int = 3) -> bytes:
+FETCH_SECONDS = 25   # the most any one request may take, however slowly the other side sends
+
+
+def fetch(url: str, tries: int = 2) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/rss+xml, application/atom+xml, */*"})
     for n in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                return r.read()
+            started, parts = time.time(), []
+            with urllib.request.urlopen(req, timeout=12) as r:
+                # Read in pieces against a deadline: a server that trickles data must not hold up the run.
+                while True:
+                    piece = r.read(65536)
+                    if not piece:
+                        return b"".join(parts)
+                    parts.append(piece)
+                    if time.time() - started > FETCH_SECONDS:
+                        raise TimeoutError("took too long to send")
         except Exception:
             if n == tries - 1:
                 raise
-            time.sleep(2 * (n + 1))
+            time.sleep(1 + n)
     raise RuntimeError("unreachable")
 
 
@@ -1670,7 +1695,7 @@ def read_all(feed_override):
             return src, read_source(src, feed_override), None
         except Exception as e:  # one bad source shouldn't stop the rest
             return src, [], e
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:
         yield from pool.map(one, sources)
 
 
@@ -1921,6 +1946,11 @@ def main() -> int:
     if os.environ.get("CHECK_FEEDS") == "1":
         return check_feeds(server, topic, feed_override)
 
+    # A run that hangs (it has happened: eight minutes, twice in a day) delays every alert behind it.
+    # After three and a half minutes, print where it is stuck and stop, so the next run starts on time.
+    import faulthandler
+    faulthandler.dump_traceback_later(210, exit=True)
+
     state = load_state(path)
     seen: dict = state["seen"]
     seeded = set(state["seeded"])
@@ -2022,8 +2052,15 @@ def main() -> int:
                     it["no_alert"] = True
     keep = [it for it in cands if it["level"] >= threshold(it)]
     # FYI stories are for the page's FYI section; the phone is only for NOTABLE and above.
-    to_send = [it for it in keep if not it.get("no_alert") and it["level"] >= ALERT_MIN_LEVEL]
+    # A NOTABLE story from a little-known outlet that only surfaces long after it was published (search
+    # engines list small outlets slowly) is no longer timely: it goes to the page without an alert.
     for it in keep:
+        if it["level"] == 3 and outlet_tier(it) <= 1 and now - it["ts"] > LATE_MINUTES * 60:
+            it["late"] = True
+    to_send = [it for it in keep if not it.get("no_alert") and not it.get("late") and it["level"] >= ALERT_MIN_LEVEL]
+    for it in keep:
+        if it.get("late") and not it.get("no_alert"):
+            print(f"  page only (found {int((now - it['ts']) / 60)} min after publication): {it['title']}")
         if it.get("no_alert"):
             print(f"  page only (no alert): {it['title']}")
         elif it["level"] < ALERT_MIN_LEVEL:
@@ -2095,6 +2132,13 @@ def main() -> int:
              click=PAGE_URL + "go.html?go=" + item_id(it) if news_path else it["link"],
              priority=max(1, min(5, it["level"])), tags=[ASSOCS[assoc]["emoji"], tag])
         print(f"sent L{it['level']} [{it['topic']['key']}]:", it["title"], "|", it["why"])
+    # Alerts are out: record that now, so a failure in the page-building steps below can't cause repeats.
+    try:
+        state["seen"] = dict(seen)
+        state["sent"] = [[sorted(w), ts, lvl, t] for w, ts, lvl, t in sent_recent]
+        save_state(path, state)
+    except Exception as e:
+        print(f"early save: {e}", file=sys.stderr)
     if news_path and to_send:
         try:
             save_go_links(news_path, to_send[:n_send], now)
