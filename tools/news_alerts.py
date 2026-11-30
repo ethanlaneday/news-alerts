@@ -196,7 +196,10 @@ TOPICS = [
                  "Canada (car dealers OR car dealership OR auto dealers)",
                  "Canada (auto loan OR car prices OR vehicle affordability)",
                  "Canada (vehicle recall OR car theft) Transport Canada OR police",
-                 "OMVIC OR AMVIC OR (dealer franchise law Canada)"]},
+                 "OMVIC OR AMVIC OR (dealer franchise law Canada)",
+                 # Automotive News Canada, read through Google since its own feed is closed to us
+                 "site:autonews.com Canada",
+                 "site:autonews.com (Ontario OR Canadian OR CUSMA OR Unifor OR dealers)"]},
     {"key": "economy", "assoc": "CADA", "label": "Rates/economy", "base": 2,
      "require": [CANADA + r"|bank of canada",
                  r"policy rate|interest rates?|rate (decision|cut|hike|announcement)|"
@@ -354,9 +357,8 @@ FEEDS = [
     {"id": "globe-politics", "title_only": True, "name": "The Globe and Mail",
      "url": "https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/politics/"},
     {"id": "ipolitics", "title_only": True, "name": "iPolitics", "url": "https://www.ipolitics.ca/feed/"},
-    # This feed carries lots of U.S. stories, so judge it on the headline alone.
-    {"id": "an-canada", "name": "Automotive News Canada", "title_only": True,
-     "url": "https://www.autonews.com/arc/outboundfeeds/rss/category/canada/"},
+    # (Automotive News Canada's own feed now refuses automated readers, as does the rest of
+    # autonews.com; its stories are picked up through the site: searches under the CADA topics.)
     # What's said in the House and committees (Hansard via openparliament.ca, usually a day behind).
     # "parl" is the phrase searched; "topic" files the mention under that topic directly.
     *[{"id": "parl-" + pid, "name": "Parliament (Hansard)", "official": True, "parl": phrase, "topic": tkey,
