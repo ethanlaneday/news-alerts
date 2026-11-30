@@ -499,7 +499,7 @@ LEVELS = {5: ("CRITICAL", "rotating_light"), 4: ("HIGH", "red_circle"),
 # Outlets known to be reliable. Stories from other outlets lose one level and are
 # only sent if they still reach NOTABLE (3), which keeps out aggregator/spam sites.
 TRUSTED_SOURCES = re.compile(
-    r"\bcbc\b|radio-canada|globe and mail|reuters|canadian press|\bctv|cp24|global news|toronto star|"
+    r"\bcbc\b|radio-canada|globe and mail|reuters|canadian press|\bctv|cp24|global news|toronto star|national observer|the logic|"
     r"financial post|national post|ottawa citizen|windsor star|montreal gazette|vancouver sun|calgary herald|"
     r"edmonton journal|bnn|bloomberg|associated press|^ap$|ap news|wall street journal|new york times|"
     r"washington post|financial times|\bbbc\b|\bcnbc\b|\bcnn\b|politico|hill times|ipolitics|"
