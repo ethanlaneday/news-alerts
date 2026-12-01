@@ -564,7 +564,6 @@ SIMILAR_HOURS = 7 * 24   # a story similar to one sent in the last week is old n
 SIMILARITY = 0.5
 MAX_PER_RUN = 10
 MAX_PER_SOURCE_PER_RUN = 3   # a source that publishes a batch at once gets a few alerts, the rest in one summary
-LATE_MINUTES = 30
 ALERT_MIN_LEVEL = int(os.environ.get("ALERT_MIN_LEVEL") or 3)   # 3 = NOTABLE; set 2 to be notified of FYI stories too
 
 GN = "https://news.google.com/rss/search?hl=en-CA&gl=CA&ceid=CA:en&q="
@@ -2052,15 +2051,8 @@ def main() -> int:
                     it["no_alert"] = True
     keep = [it for it in cands if it["level"] >= threshold(it)]
     # FYI stories are for the page's FYI section; the phone is only for NOTABLE and above.
-    # A NOTABLE story from a little-known outlet that only surfaces long after it was published (search
-    # engines list small outlets slowly) is no longer timely: it goes to the page without an alert.
+    to_send = [it for it in keep if not it.get("no_alert") and it["level"] >= ALERT_MIN_LEVEL]
     for it in keep:
-        if it["level"] == 3 and outlet_tier(it) <= 1 and now - it["ts"] > LATE_MINUTES * 60:
-            it["late"] = True
-    to_send = [it for it in keep if not it.get("no_alert") and not it.get("late") and it["level"] >= ALERT_MIN_LEVEL]
-    for it in keep:
-        if it.get("late") and not it.get("no_alert"):
-            print(f"  page only (found {int((now - it['ts']) / 60)} min after publication): {it['title']}")
         if it.get("no_alert"):
             print(f"  page only (no alert): {it['title']}")
         elif it["level"] < ALERT_MIN_LEVEL:
