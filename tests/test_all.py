@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 os.environ.pop("ANTHROPIC_API_KEY", None)   # tests never call Claude
 
+import breaking as B  # noqa: E402
 import committee_mail as C  # noqa: E402
 import health  # noqa: E402
 import keystones as K  # noqa: E402
@@ -386,6 +387,94 @@ class NewSources(unittest.TestCase):
         srcs = list(N.all_sources())
         self.assertEqual(len({s_["id"] for s_ in srcs}), len(srcs))
         self.assertTrue(all(s_["url"].startswith("https://") for s_ in srcs))
+
+
+class Breaking(unittest.TestCase):
+    def fronts(self, heads, at=NOW - 600):
+        return [{"title": t, "link": f"https://x/{n}", "outlet": o, "ts": at, "w": B.words(t), "direct": True} for n, (o, t) in enumerate(heads)]
+
+    QUAKE = [("CBC", "Major earthquake strikes Vancouver, dozens feared dead"), ("CTV News", "Earthquake hits Vancouver; dozens feared dead"),
+             ("BBC", "Vancouver earthquake: dozens feared dead after major quake"), ("Global News", "Dozens feared dead as major earthquake strikes Vancouver"),
+             ("The Guardian", "Major earthquake strikes Vancouver in western Canada")]
+    NOISE = [("CBC", "Oilers beat Flames in overtime thriller"), ("BBC", "Pop star announces world tour dates"),
+             ("CTV News", "Housing starts edge higher in November")]
+    YES = [{"n": 0, "one_event": True, "major": True, "new": True, "exceptional": False, "category": "disaster",
+            "headline": "Major earthquake strikes Vancouver", "summary": "Dozens are feared dead."}]
+
+    def go(self, state, fronts, verdict, quiet=False, sent=(), now=NOW):
+        alerts, held, asked = [], [], []
+
+        def ask(cands, alerted):
+            asked.append(len(cands))
+            return verdict
+        items = B.run(state, now, N, quiet, held, list(sent), lambda *a: alerts.append(a), fronts=fronts, asker=ask)
+        return items, alerts, held, asked
+
+    def started(self):
+        state = {}
+        self.go(state, self.fronts(self.NOISE), [])     # the first run only takes note of what is already there
+        return state
+
+    def test_headlines_group_by_event_and_count_outlets(self):
+        groups = B.cluster(self.fronts(self.QUAKE + self.NOISE))
+        self.assertEqual(len(B.describe(groups[0])["outlets"]), 5)
+        self.assertEqual(len(groups), 4)
+
+    def test_first_run_is_silent(self):
+        items, alerts, _, asked = self.go({}, self.fronts(self.QUAKE), self.YES)
+        self.assertEqual((items, alerts, asked), ([], [], []))
+
+    def test_major_event_alerts_once(self):
+        state = self.started()
+        items, alerts, _, asked = self.go(state, self.fronts(self.QUAKE + self.NOISE), self.YES)
+        self.assertEqual((len(items), len(alerts), asked), (1, 1, [1]))
+        self.assertTrue(alerts[0][0].startswith("BREAKING"))
+        self.assertEqual((items[0]["topic"]["assoc"], items[0]["topic"]["label"], items[0]["level"]), ("GENERAL", "Disaster", 4))
+        items, alerts, _, asked = self.go(state, self.fronts(self.QUAKE), self.YES, now=NOW + 300)
+        self.assertEqual((items, alerts, asked), ([], [], []))      # not asked about, or alerted, twice
+
+    def test_not_major_is_passed_over_and_few_outlets_never_reach_claude(self):
+        state = self.started()
+        no = [dict(self.YES[0], major=False)]
+        items, alerts, _, asked = self.go(state, self.fronts(self.QUAKE), no)
+        self.assertEqual((items, alerts, asked), ([], [], [1]))
+        items, alerts, _, asked = self.go(self.started(), self.fronts(self.QUAKE[:3]), self.YES)
+        self.assertEqual(asked, [])
+
+    def test_quiet_hours_hold_all_but_exceptional(self):
+        items, alerts, held, _ = self.go(self.started(), self.fronts(self.QUAKE), self.YES, quiet=True)
+        self.assertEqual((len(items), alerts, len(held)), (1, [], 1))
+        big = [dict(self.YES[0], exceptional=True)]
+        items, alerts, held, _ = self.go(self.started(), self.fronts(self.QUAKE), big, quiet=True)
+        self.assertEqual((len(alerts), held, items[0]["level"]), (1, [], 5))
+
+    def test_story_already_alerted_for_an_association_is_not_repeated(self):
+        sent = [(set(), NOW - 600, 4, "Major earthquake strikes Vancouver, dozens feared dead")]
+        items, alerts, _, asked = self.go(self.started(), self.fronts(self.QUAKE), self.YES, sent=sent)
+        self.assertEqual((items, alerts, asked), ([], [], []))
+
+    def test_without_claude_only_near_unanimous_events_alert(self):
+        def down(*_):
+            raise RuntimeError("down")
+        alerts = []
+        B.run(self.started(), NOW, N, False, [], [], lambda *a: alerts.append(a), fronts=self.fronts(self.QUAKE), asker=down)
+        self.assertEqual(alerts, [])
+        many = self.QUAKE + [("NPR", "Vancouver earthquake: dozens feared dead"), ("DW", "Major earthquake strikes Vancouver, dozens dead"),
+                             ("CP24", "Dozens feared dead in Vancouver earthquake"), ("ABC News", "Major earthquake strikes Vancouver, Canada")]
+        B.run(self.started(), NOW, N, False, [], [], lambda *a: alerts.append(a), fronts=self.fronts(many), asker=down)
+        self.assertEqual(len(alerts), 1)
+
+    def test_daily_cap(self):
+        state = self.started()
+        state["breaking"].update(day=datetime.fromtimestamp(NOW, ZoneInfo("America/Toronto")).strftime("%Y-%m-%d"), count=B.MAX_PER_DAY)
+        items, alerts, _, _ = self.go(state, self.fronts(self.QUAKE), self.YES)
+        self.assertEqual((items, alerts), ([], []))
+
+    def test_page_record_can_be_built(self):
+        items, _, _, _ = self.go(self.started(), self.fronts(self.QUAKE), self.YES)
+        rec = N.story_record(items[0], NOW)
+        self.assertEqual((rec["assoc"], rec["topic"], rec["level"]), ("GENERAL", "Disaster", 4))
+        self.assertIn("Leading 5 major outlets", rec["why"])
 
 
 class Icons(unittest.TestCase):

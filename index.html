@@ -22,6 +22,7 @@
   --crit: #D92D20; --high: #B54708; --note: #475467; --fyi: #5D6B7E; --unread: #2563EB;
   --cada: #C8102E; --heal: #0F766E; --on-assoc: #FFFFFF; --cada-text: #A50E26; --heal-text: #0B5F58;
   --rvda: #4D7C0F; --rvda-text: #3F6212; --hrai: #3730A3; --hrai-text: #3730A3; --ida: #BE185D; --ida-text: #9D174D;
+  --general: #1E293B; --general-text: #1E293B;
   --p5-bg: #D92D20; --p5-fg: #FFFFFF; --p4-bg: #FEF0C7; --p4-fg: #93370D; --p3-bg: #EAECF0; --p3-fg: #344054; --p2-fg: #5D6B7E;
   --soft: #F4F4F2; --foot: #FAFAF8;
   --o5: #D92D20; --o4: #DC6803; --o3: #98A2B3; --o2: #E4E4E0;
@@ -34,6 +35,7 @@
     --crit: #F97066; --high: #FDB022; --note: #B9C0CB; --fyi: #98A2B3; --unread: #60A5FA;
     --cada: #C8102E; --heal: #0F766E; --on-assoc: #FFFFFF; --cada-text: #FF7A8C; --heal-text: #2DD4BF;
     --rvda: #4D7C0F; --rvda-text: #A3E635; --hrai: #4F46E5; --hrai-text: #A5B4FC; --ida: #BE185D; --ida-text: #F9A8D4;
+    --general: #64748B; --general-text: #E2E8F0;
     --p5-bg: #D92D20; --p5-fg: #FFFFFF; --p4-bg: #7A2E0E; --p4-fg: #FEF0C7; --p3-bg: #2A2F35; --p3-fg: #D0D5DD; --p2-fg: #98A2B3;
     --soft: #23272C; --foot: #1F2327;
     --o5: #F04438; --o4: #FDB022; --o3: #667085; --o2: #2A2F35;
@@ -73,6 +75,7 @@ html { overscroll-behavior-y: contain; }
 .CADA, .a-CADA { --ac: var(--cada); --at: var(--cada-text); } .HEAL, .a-HEAL { --ac: var(--heal); --at: var(--heal-text); }
 .RVDA, .a-RVDA { --ac: var(--rvda); --at: var(--rvda-text); } .HRAI, .a-HRAI { --ac: var(--hrai); --at: var(--hrai-text); }
 .IDA, .a-IDA { --ac: var(--ida); --at: var(--ida-text); }
+.GENERAL, .a-GENERAL { --ac: var(--general); --at: var(--general-text); }
 .BOTH, .a-BOTH, .a- { --ac: var(--note); --at: var(--muted); }
 .tag { background: var(--ac, var(--note)); }
 .chip.assoc[aria-pressed="true"] { background: var(--ac); border-color: var(--ac); color: var(--on-assoc); }
@@ -331,7 +334,8 @@ article.unseen { border-color: var(--new-line); }
     { url: "https://raw.githubusercontent.com/ethanlaneday/news-alerts/news-data/news.json", headers: {} }
   ];
   var SEEN_TOPIC = "news-seen-57d844c41359b1b3";   // carries only story ids; see tools/news_alerts.py
-  var ASSOCS = ["CADA", "HEAL", "RVDA", "HRAI", "IDA"];   // the associations followed; colours are set in the styles above
+  // The associations followed, plus GENERAL for major breaking news; colours are set in the styles above.
+  var ASSOCS = ["CADA", "HEAL", "RVDA", "HRAI", "IDA", "GENERAL"];
   var ASSOC_NAMES = { CADA: "the Canadian Automobile Dealers Association (CADA)", HEAL: "Organizations for Health Action (HEAL)",
     RVDA: "the Recreation Vehicle Dealers Association of Canada (RVDA)",
     HRAI: "the Heating, Refrigeration and Air Conditioning Institute of Canada (HRAI)",
@@ -474,12 +478,14 @@ article.unseen { border-color: var(--new-line); }
   // ---- "Ask Claude": opens a new Claude chat with a request for a full breakdown of the story.
   function askPrompt(t, st) {
     var i = t.lead, day = function (sec) { return new Date(sec * 1000).toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric" }); };
-    var who = ASSOC_NAMES[i.assoc] || i.assoc;
+    var who = ASSOC_NAMES[i.assoc] || i.assoc, general = i.assoc === "GENERAL";
     // The request comes first so it is never cut off; the story's details follow, within a length limit.
-    var lines = ["Give me a detailed breakdown and background on this news story. I work in government relations in Ottawa and follow it for " + who + ".", "",
+    var lines = ["Give me a detailed breakdown and background on this news story. I work in government relations in Ottawa" +
+      (general ? "." : " and follow it for " + who + "."), "",
       "Please search for the latest reporting and cover: what happened and why now; the background and history; " +
-      "the key players and their positions; what it means for " + i.assoc + " and its members; the federal government's role " +
-      "and any relevant bills, regulations or committee work; and what to watch next. Cite your sources and say clearly where facts are uncertain or disputed.", ""];
+      "the key players and their positions; " + (general ? "what it means for Canada and for federal politics; "
+        : "what it means for " + i.assoc + " and its members; the federal government's role and any relevant bills, regulations or committee work; ") +
+      "and what to watch next. Cite your sources and say clearly where facts are uncertain or disputed.", ""];
     if (st || t.items.length > 1) lines.push("Story: " + ((st && st.name) || t.story || i.title));
     if (st && st.stands) lines.push("Where it stands: " + st.stands);
     if (st && st.keys.length) {
