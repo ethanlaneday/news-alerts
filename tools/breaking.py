@@ -24,7 +24,7 @@ FEEDS = [
     ("Global News", "https://globalnews.ca/feed/"), ("Global News", "https://globalnews.ca/world/feed/"),
     ("The Globe and Mail", "https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/canada/"),
     ("The Globe and Mail", "https://www.theglobeandmail.com/arc/outboundfeeds/rss/category/world/"),
-    ("CP24", "https://www.cp24.com/arc/outboundfeeds/rss/category/news/?outputType=xml"),
+    # (CP24 is left out: it carries CTV's stories word for word, which would count one newsroom twice.)
     ("BBC", "https://feeds.bbci.co.uk/news/rss.xml"), ("BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"),
     ("The Guardian", "https://www.theguardian.com/international/rss"),
     ("The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"),
@@ -43,7 +43,7 @@ MIN_OUTLETS = 4          # outlets leading with the same event before Claude is 
 MIN_OUTLETS_NO_AI = 8    # without Claude, only near-unanimous events alert
 MAX_PER_DAY = 8          # alerts a day (exceptional events are exempt)
 REMEMBER_HOURS = 48
-PREFER = ["CBC", "The Globe and Mail", "CTV News", "Global News", "BBC", "The New York Times", "The Guardian", "CP24"]
+PREFER = ["CBC", "The Globe and Mail", "CTV News", "Global News", "BBC", "The New York Times", "The Guardian"]
 LABELS = {"canada": "Canada", "world": "World", "politics": "Politics", "economy": "Economy", "conflict": "Conflict",
           "disaster": "Disaster", "science_tech": "Science/tech", "other": "Breaking"}
 TOPIC = {"key": "general", "assoc": "GENERAL", "label": "Breaking", "base": 4}
@@ -158,7 +158,7 @@ def describe(group):
     lead = min(direct, key=lambda it: (PREFER.index(it["outlet"]) if it["outlet"] in PREFER else len(PREFER), -it["ts"]))
     return {"outlets": sorted(outlets.values(), key=lambda n: (PREFER.index(n) if n in PREFER else len(PREFER), n)),
             "w": core, "lead": lead, "newest": max(it["ts"] for it in group),
-            "heads": [f"{it['outlet']}: {it['title']}" for it in sorted(direct, key=lambda it: -it["ts"])[:6]]}
+            "heads": list(dict.fromkeys(f"{it['outlet']}: {it['title']}" for it in sorted(direct, key=lambda it: -it["ts"])))[:6]}
 
 
 def ask_claude(cands, alerted):
