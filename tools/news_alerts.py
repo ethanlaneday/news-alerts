@@ -936,7 +936,7 @@ def known_stories(news_items, now, days=5, limit=40):
     """Stories already on the news page, newest first: [{tid, story, titles: [(title, seen)]}]."""
     by = {}
     for i in sorted(news_items, key=lambda i: -i["seen"]):
-        if now - i["seen"] > days * 86400:
+        if now - i["seen"] > days * 86400 or i.get("assoc") == "GENERAL":
             continue
         g = by.setdefault(i.get("thread") or i["id"], {"tid": i.get("thread") or i["id"], "story": "", "titles": [],
                                                        "assoc": i.get("assoc", "")})
@@ -1173,7 +1173,7 @@ def write_brief(items, now):
         import anthropic
     except ImportError:
         return None
-    recent = sorted((i for i in items if now - i["seen"] < 86400 and i["level"] >= 3),
+    recent = sorted((i for i in items if now - i["seen"] < 86400 and i["level"] >= 3 and i["assoc"] in ASSOC_ORDER),
                     key=lambda i: (-i["level"], -i["seen"]))[:60]
     if not recent:
         return None
@@ -1759,6 +1759,9 @@ def probe(urls):
         return 0
     if urls.strip().startswith("check "):
         return check_urls(urls.split()[1:])
+    if urls.strip() == "breaking":
+        import breaking
+        return breaking.debug(sys.modules[__name__])
     if urls.strip() == "committee-inbox":
         import committee_mail
         return committee_mail.debug_inbox()
@@ -2124,6 +2127,18 @@ def main() -> int:
              click=PAGE_URL + "go.html?go=" + item_id(it) if news_path else it["link"],
              priority=max(1, min(5, it["level"])), tags=[ASSOCS[assoc]["emoji"], tag])
         print(f"sent L{it['level']} [{it['topic']['key']}]:", it["title"], "|", it["why"])
+    # General breaking news: events that several major outlets are leading with (see breaking.py).
+    if not feed_override:
+        try:
+            import breaking
+            big = breaking.run(state, now, sys.modules[__name__], quiet, held, sent_recent,
+                               lambda title, msg, link, pri: send(server, topic, title, msg, click=link, priority=pri,
+                                                                  tags=["rotating_light"]))
+            cands.extend(big)   # so they are filed on the news page with everything else
+            if big and news_path:
+                save_go_links(news_path, big, now)
+        except Exception as e:
+            print(f"breaking news failed: {e}", file=sys.stderr)
     # Alerts are out: record that now, so a failure in the page-building steps below can't cause repeats.
     try:
         state["seen"] = dict(seen)
