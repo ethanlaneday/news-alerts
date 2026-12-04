@@ -383,6 +383,17 @@ class NewSources(unittest.TestCase):
         got = list(N.parse(atom, "Statistics Canada"))
         self.assertEqual(got[0]["title"], "New motor vehicle sales, September 2026")
 
+    def test_bank_of_canada_rate_change_is_reported_once(self):
+        import json
+        data = json.dumps({"observations": [{"d": "2026-12-01", "V39079": {"v": "2.25"}}, {"d": "2026-12-02", "V39079": {"v": "2.25"}},
+                                            {"d": "2026-12-03", "V39079": {"v": "2.50"}}, {"d": "2026-12-04", "V39079": {"v": "2.50"}}]}).encode()
+        got = list(N.parse_boc_rate(data, "Bank of Canada"))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["title"], "Bank of Canada raises its policy interest rate to 2.5% from 2.25%")
+        self.assertEqual(N.classify(dict(got[0], title_only=True, context="Canada"))["key"], "economy")
+        flat = json.dumps({"observations": [{"d": "2026-12-01", "V39079": {"v": "2.25"}}, {"d": "2026-12-02", "V39079": {"v": "2.25"}}]}).encode()
+        self.assertEqual(list(N.parse_boc_rate(flat, "Bank of Canada")), [])
+
     def test_every_source_has_a_unique_name_and_a_secure_address(self):
         srcs = list(N.all_sources())
         self.assertEqual(len({s_["id"] for s_ in srcs}), len(srcs))

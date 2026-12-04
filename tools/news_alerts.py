@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -205,7 +206,8 @@ TOPICS = [
                  r"policy rate|interest rates?|rate (decision|cut|hike|announcement)|"
                  r"(cuts?|holds?|raises?|maintains?) (its |key |policy |interest |overnight )*rate|"
                  r"new motor vehicle sales"],
-     "queries": ['"Bank of Canada" (rate OR rates) decision']},
+     "queries": ['"Bank of Canada" (rate OR rates) decision',
+                 "site:bankofcanada.ca (announcement OR \"policy interest rate\" OR \"press release\")"]},
     # ---- HEAL: Organizations for Health Action ----
     # HEAL follows federal health policy broadly. Terms from its January 2025 consensus document
     # (health human resources, mental health parity, community-based care) widen these topics as an
@@ -381,8 +383,12 @@ FEEDS = [
     {"id": "legisinfo", "name": "Parliament of Canada (LEGISinfo)", "official": True, "title_only": True,
      "track_changes": True,  # same bill, new stage (e.g. third reading) = new alert
      "context": "Canada federal Parliament bill", "url": "https://www.parl.ca/legisinfo/en/bills/rss"},
-    {"id": "bank-of-canada", "name": "Bank of Canada", "official": True, "title_only": True,
-     "context": "Canada", "url": "https://www.bankofcanada.ca/content_type/press-releases/feed/"},
+    # The Bank's website refuses automated readers (as of December 2026), but its data service answers.
+    # The policy rate is read from there, so a rate change is caught at the source; its announcements
+    # and press releases are picked up through the site: search under Rates/economy.
+    {"id": "bank-of-canada", "name": "Bank of Canada", "official": True, "title_only": True, "kind": "boc-rate",
+     "context": "Canada", "max_age_hours": 48,
+     "url": "https://www.bankofcanada.ca/valet/observations/V39079/json?recent=10"},
     # Direct feeds from the big newsrooms. A story reaches a feed within a minute or two of publication,
     # while a search engine can take half an hour to list it, so these make alerts faster.
     {"id": "ctv-politics", "name": "CTV News", "url": "https://www.ctvnews.ca/arc/outboundfeeds/rss/category/politics/?outputType=xml"},
@@ -1618,6 +1624,28 @@ def gazette_notices(page: str, base: str):
     return out
 
 
+def parse_boc_rate(data: bytes, name: str):
+    """An item for each day the Bank of Canada's target for the overnight rate changed."""
+    obs = []
+    for o in json.loads(data).get("observations", []):
+        try:
+            obs.append((o["d"], float(next(v["v"] for k, v in o.items() if k != "d"))))
+        except (KeyError, StopIteration, TypeError, ValueError):
+            continue
+    obs.sort()
+    for (_, before), (day, after) in zip(obs, obs[1:]):
+        if after != before:
+            verb = "cuts" if after < before else "raises"
+            yield {"title": f"Bank of Canada {verb} its policy interest rate to {after:g}% from {before:g}%",
+                   "link": "https://www.bankofcanada.ca/core-functions/monetary-policy/key-interest-rate/",
+                   "desc": f"The target for the overnight rate changed on {day}.", "source": name,
+                   "source_url": "https://www.bankofcanada.ca", "ts": parse_time(day + "T09:45:00-05:00"),
+                   "guid": f"boc-rate:{day}:{after:g}"}
+
+
+BING_GATE = threading.Semaphore(3)   # Bing answers a burst of searches with a block page, so only a few at a time
+
+
 def read_gazette(src, data):
     """The two newest issues, opened up into their individual entries. Checked about once an hour."""
     if int(time.time() // 300) % 12 and not os.environ.get("GAZETTE_NOW"):
@@ -1644,8 +1672,17 @@ def read_gazette(src, data):
 
 
 def read_source(src, feed_override):
-    data = open(feed_override, "rb").read() if feed_override else fetch(src["url"])
-    if src.get("kind") == "fedreg" and not feed_override:
+    if src["id"].startswith("bing:") and not feed_override:
+        with BING_GATE:
+            data = fetch(src["url"])
+            if b"<rss" not in data[:600] and b"<feed" not in data[:600]:   # a block page: wait and ask once more
+                time.sleep(3)
+                data = fetch(src["url"])
+    else:
+        data = open(feed_override, "rb").read() if feed_override else fetch(src["url"])
+    if src.get("kind") == "boc-rate" and not feed_override:
+        items = list(parse_boc_rate(data, src.get("name", "")))
+    elif src.get("kind") == "fedreg" and not feed_override:
         items = list(parse_fedreg(data, src.get("name", "")))
     elif src.get("kind") == "gazette" and not feed_override:
         items = read_gazette(src, data)
