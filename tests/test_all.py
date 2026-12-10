@@ -515,3 +515,37 @@ class Page(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Sending(unittest.TestCase):
+    """A refused or rate-limited ntfy alert is retried, and never stops the whole run (Dec 8 failure)."""
+    def run_send(self, codes):
+        import io
+        import urllib.error
+        calls = []
+
+        def fake(req, timeout=20):
+            calls.append(1)
+            code = codes[min(len(calls), len(codes)) - 1]
+            if code == 200:
+                return io.BytesIO(b"{}")
+            raise urllib.error.HTTPError(req.full_url, code, "x", {"Retry-After": "0"}, None)
+        old_open, old_sleep = N.urllib.request.urlopen, N.time.sleep
+        N.urllib.request.urlopen, N.time.sleep = fake, lambda s: None
+        try:
+            return N.send("https://ntfy.sh", "t", "title", "msg"), len(calls)
+        finally:
+            N.urllib.request.urlopen, N.time.sleep = old_open, old_sleep
+
+    def test_retries_rate_limit_then_sends(self):
+        self.assertEqual(self.run_send([429, 200]), (True, 2))
+
+    def test_gives_up_without_crashing(self):
+        self.assertEqual(self.run_send([429, 429, 429]), (False, 3))
+
+    def test_no_retry_on_bad_request(self):
+        self.assertEqual(self.run_send([400]), (False, 1))
+
+    def test_retry_after_is_capped(self):
+        self.assertEqual(N.retry_after("600", 5), 20.0)
+        self.assertEqual(N.retry_after(None, 5), 5)
