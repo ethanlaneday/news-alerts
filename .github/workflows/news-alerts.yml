@@ -97,4 +97,9 @@ jobs:
           [ -f go.json ] && git add go.json || true
           git commit -q -m "News data $(date -u +%FT%TZ)"
           # One commit, replaced each run, so the branch never grows.
-          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" news-data
+          # GitHub sometimes refuses a push with a passing server error, so try up to 3 times.
+          for i in 1 2 3; do
+            git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" news-data && exit 0
+            echo "Push failed (try $i of 3)"; sleep $((i * 10))
+          done
+          exit 1

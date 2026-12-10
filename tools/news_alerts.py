@@ -34,6 +34,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -1093,11 +1094,40 @@ def send(server, topic, title, message, click="", priority=3, tags=None):
         body["tags"] = tags
     if os.environ.get("DRY_RUN") == "1":
         print("WOULD SEND:", json.dumps(body, ensure_ascii=False))
-        return
+        return True
     req = urllib.request.Request(server.rstrip("/") + "/", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=20) as r:
-        r.read()
+    # ntfy sometimes answers 429 (too many requests) or a 5xx. Wait and try again a few times,
+    # and if it still fails, log it and carry on: one refused alert must not stop the run,
+    # or the "stories already sent" memory isn't saved and the next run repeats every alert.
+    for attempt in range(SEND_TRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                r.read()
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500:
+                print(f"ntfy refused alert ({e.code}): {title[:80]}", file=sys.stderr)
+                return False
+            wait = retry_after(e.headers.get("Retry-After") if e.headers else None, 5 * (attempt + 1))
+            err = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            wait, err = 5 * (attempt + 1), str(e)
+        if attempt + 1 < SEND_TRIES:
+            time.sleep(wait)
+    print(f"ntfy alert not sent after {SEND_TRIES} tries ({err}): {title[:80]}", file=sys.stderr)
+    return False
+
+
+SEND_TRIES = 3
+
+
+def retry_after(value, default: float) -> float:
+    """Seconds to wait from a Retry-After header, capped so a run stays well inside its time limit."""
+    try:
+        return max(1.0, min(20.0, float(value)))
+    except (TypeError, ValueError):
+        return default
 
 
 def load_state(path: str) -> dict:
@@ -2160,10 +2190,11 @@ def main() -> int:
             lines = [meta, it.get("summary", ""), "Why it matters: " + it["why"]]
         else:
             lines = [meta, snippet(it), "Signals: " + it["why"]]
-        send(server, topic, f"{assoc} · {name} · {strip_source(it['title'])}", "\n".join(x for x in lines if x),
+        ok = send(server, topic, f"{assoc} · {name} · {strip_source(it['title'])}", "\n".join(x for x in lines if x),
              click=PAGE_URL + "go.html?go=" + item_id(it) if news_path else it["link"],
              priority=max(1, min(5, it["level"])), tags=[ASSOCS[assoc]["emoji"], tag])
-        print(f"sent L{it['level']} [{it['topic']['key']}]:", it["title"], "|", it["why"])
+        print(f"{'sent' if ok else 'NOT sent (ntfy refused)'} L{it['level']} [{it['topic']['key']}]:",
+              it["title"], "|", it["why"])
     # General breaking news: events that several major outlets are leading with (see breaking.py).
     if not feed_override:
         try:
