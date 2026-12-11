@@ -488,6 +488,43 @@ class Breaking(unittest.TestCase):
         self.assertIn("Leading 5 major outlets", rec["why"])
 
 
+class StoryGate(unittest.TestCase):
+    def art(self, title, level=4, dev=True, thread="T1", source="CBC"):
+        return {"title": title, "level": level, "development": dev, "thread": thread, "source": source, "ts": NOW, "link": "https://x/" + title}
+
+    def titles(self, items):
+        return [i["title"] for i in items]
+
+    def test_one_alert_per_story_per_run(self):
+        log = {}
+        batch = [self.art("Deal near: CTV", 4, source="CTV News"), self.art("Deal near: CBC", 5), self.art("Other story", 3, thread="T2")]
+        self.assertEqual(self.titles(N.story_gate(batch, log, NOW)), ["Deal near: CBC", "Other story"])
+        self.assertTrue(batch[0]["no_alert"])
+
+    def test_other_outlets_reports_do_not_alert_again(self):
+        log = {}
+        N.story_gate([self.art("Deal near", 5)], log, NOW)
+        for minutes in (10, 45, 100):   # more outlets, even marked as developments, inside two hours
+            self.assertEqual(N.story_gate([self.art(f"Deal near, says outlet {minutes}", 5)], log, NOW + minutes * 60), [])
+
+    def test_real_movement_still_gets_through(self):
+        log = {}
+        N.story_gate([self.art("Deal near", 4)], log, NOW)
+        self.assertEqual(len(N.story_gate([self.art("Deal signed", 5)], log, NOW + 600)), 1)          # rated higher: at once
+        self.assertEqual(len(N.story_gate([self.art("Details emerge", 4)], log, NOW + 3 * 3600)), 1)  # a development, hours later
+        self.assertEqual(N.story_gate([self.art("Reaction", 4, dev=False)], log, NOW + 6 * 3600), []) # not a development
+
+    def test_no_more_than_three_alerts_in_twelve_hours(self):
+        log, sent = {}, 0
+        for hour in range(0, 12, 2):
+            sent += len(N.story_gate([self.art(f"Update {hour}", 4)], log, NOW + hour * 3600 + 60))
+        self.assertEqual(sent, N.STORY_MAX_ALERTS)
+
+    def test_a_story_with_no_thread_is_left_alone(self):
+        a, b = self.art("One", thread=None), self.art("Two", thread=None)
+        self.assertEqual(len(N.story_gate([a, b], {}, NOW)), 2)
+
+
 class Icons(unittest.TestCase):
     def test_image_checks(self):
         png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 180, 180) + b"x" * 200
