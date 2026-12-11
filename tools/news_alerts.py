@@ -906,7 +906,11 @@ the same decision or event? If not, or if unsure, use -1.
 matter (same strict test), that item's id; otherwise -1.
 - "development": true only if it reports a genuinely new step in the story (a decision, deal, vote, announcement, \
 filing, new numbers) that the on-file headlines don't already cover. False for reaction, commentary, analysis, \
-recaps, or another outlet's version of what's on file. For an item that starts a new story, true.
+recaps, or another outlet's version of what's on file. For an item that starts a new story, true. \
+When a story lists ALREADY ALERTED headlines, be strict: true only if this item states a concrete fact that none of \
+them states (the deal being signed after reports it was near; the dollar figure; a vote result; a date). The same \
+fact from another outlet, in other words, in another language, or with reaction or analysis added, is false. \
+When several items in this list report the same thing, mark only the first as a development.
 - "story": a 2-6 word name for the story, specific enough to tell it from its neighbours ("U.S. auto tariff talks", \
 not "Trade talks"); reuse the on-file name when thread >= 0.
 Rate "level" on the item's own news value; being a repeat is expressed by "development": false, not by a low level. \
@@ -1012,6 +1016,7 @@ def ai_score(items, already_sent=(), stories=()) -> bool:
     if stories:
         prompt += "Stories on file (newest first):\n" + "\n".join(
             f"S{n}: {g['story']} | " + " | ".join(f"{t} ({ago(ts)})" for t, ts in g["titles"])
+            + (" | ALREADY ALERTED: " + "; ".join(g["alerted"]) if g.get("alerted") else "")
             for n, g in enumerate(stories)) + "\n\n"
     elif already_sent:
         prompt += "Headlines already sent in the last week (treat each as a story on file with no number; " \
@@ -1920,6 +1925,47 @@ def save_go_links(news_path, items, now):
     os.replace(path + ".tmp", path)
 
 
+# ------------------------------ one story, few alerts ------------------------------
+# A big event is reported by dozens of outlets over a day. Each article is filed under its story on
+# the page, but the phone should hear about the story when it starts and when it really moves, not
+# once per outlet. Per story: one alert per run; then nothing for two hours unless the new article is
+# rated higher than anything already alerted; at most three alerts in twelve hours.
+STORY_COOLDOWN_MIN = 120
+STORY_MAX_ALERTS = 3
+STORY_WINDOW_HOURS = 12
+
+
+def story_gate(to_send, log, now):
+    """Thin out alerts so each story is heard from sparingly. `log` maps story -> [[time, level, headline]]
+    and is updated. Returns the items that may alert; the others get it['no_alert'] set to the reason."""
+    by_story, allowed = {}, []
+    for it in to_send:
+        by_story.setdefault(it.get("thread") or item_id(it), []).append(it)
+    for tid, group in by_story.items():
+        group.sort(key=lambda i: (-i["level"], -outlet_tier(i), i["ts"]))
+        best = group[0]
+        for it in group[1:]:
+            it["no_alert"] = "same story as another alert in this run"
+        prior = [a for a in log.get(tid, []) if now - a[0] < STORY_WINDOW_HOURS * 3600]
+        day = [a for a in log.get(tid, []) if now - a[0] < 24 * 3600]
+        if prior or day:
+            # "Rated higher" is judged against the whole last day, so a second CRITICAL thirteen hours
+            # after the first does not count as an escalation.
+            bigger = best["level"] > max(a[1] for a in day)
+            spaced = (best.get("development", True) and now - max(a[0] for a in day) >= STORY_COOLDOWN_MIN * 60
+                      and len(prior) < STORY_MAX_ALERTS)
+            if not (bigger or spaced):
+                best["no_alert"] = "this story was alerted recently"
+                continue
+        log.setdefault(tid, []).append([int(now), best["level"], strip_source(best["title"])[:140]])
+        allowed.append(best)
+    for tid in list(log):
+        log[tid] = [a for a in log[tid] if now - a[0] < 48 * 3600]
+        if not log[tid]:
+            del log[tid]
+    return allowed
+
+
 # ------------------------------- health check --------------------------------
 AI_FAILS_BEFORE_ALERT = 3      # runs in a row (about 15 minutes)
 SOURCE_DOWN_HOURS = 24
@@ -2081,6 +2127,10 @@ def main() -> int:
             stories += keystones.on_file(news_path, now, have={g["tid"] for g in stories})
         except Exception as e:
             print(f"keystones on file: {e}", file=sys.stderr)
+    # What each story has already been alerted about, so Claude can tell a new fact from a new outlet.
+    story_alerts = state.setdefault("story_alerts", {})
+    for g in stories:
+        g["alerted"] = [a[2] for a in story_alerts.get(g["tid"], []) if now - a[0] < 24 * 3600][-6:]
     ai_ok = bool(cands) and ai_score(cands[:40], already, stories)
     if ai_ok:
         for it in cands[:40]:
@@ -2092,9 +2142,10 @@ def main() -> int:
     keep = [it for it in cands if it["level"] >= threshold(it)]
     # FYI stories are for the page's FYI section; the phone is only for NOTABLE and above.
     to_send = [it for it in keep if not it.get("no_alert") and it["level"] >= ALERT_MIN_LEVEL]
+    to_send = story_gate(to_send, story_alerts, now)
     for it in keep:
         if it.get("no_alert"):
-            print(f"  page only (no alert): {it['title']}")
+            print(f"  page only ({it['no_alert'] if isinstance(it['no_alert'], str) else 'nothing new'}): {it['title']}")
         elif it["level"] < ALERT_MIN_LEVEL:
             print(f"  page only (FYI): {it['title']}")
     sent_recent += [(story_words(it), now, it["level"], strip_source(it["title"])) for it in keep]
