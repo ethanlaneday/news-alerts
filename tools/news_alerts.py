@@ -1973,8 +1973,8 @@ def save_go_links(news_path, items, now):
 # A big event is reported by dozens of outlets over a day. Every article is filed under its story on
 # the page, but the phone should only hear about a story again for a reason:
 #   - it develops the story: Claude names a concrete new fact, and that fact is not one already alerted;
-#   - it is a better source: a more reliable outlet now reports what a lesser one was alerted for;
-#   - it is rated higher than anything alerted for the story in the last day.
+#   - it is a better source: a top newsroom now reports what a little-known outlet was alerted for.
+# A higher rating alone is not a reason: a bigger event brings a new fact with it.
 # One alert per story per run, and a ceiling per day as a backstop against a runaway story.
 STORY_MAX_PER_DAY = 8
 FACT_STOP = set("""the and for with from that this has have had are was were will would its his her their about after over
@@ -1993,7 +1993,7 @@ def same_fact(a: str, b: str) -> bool:
 
 def story_gate(to_send, log, now):
     """Decide which articles may alert. `log` maps story -> [[time, level, headline, outlet tier, fact, kind]]
-    and is updated. Allowed items get it['alert_kind'] ('new', 'development', 'source' or 'bigger');
+    and is updated. Allowed items get it['alert_kind'] ('new', 'development' or 'source');
     the others get it['no_alert'] set to the reason."""
     by_story, allowed = {}, []
     for it in to_send:
@@ -2012,10 +2012,9 @@ def story_gate(to_send, log, now):
                 pick, kind = None, "this story has reached its daily limit"
             elif fresh:
                 pick, kind = fresh[0], "development"
-            elif outlet_tier(group[0]) > best_tier_so_far and outlet_tier(group[0]) >= 2:
+            elif best_tier_so_far <= 1 and any(outlet_tier(it) >= 3 for it in group):
+                # What a little-known outlet was alerted for is now carried by a top newsroom.
                 pick, kind = max(group, key=lambda i: (outlet_tier(i), i["level"])), "source"
-            elif group[0]["level"] > max(a[1] for a in prior):
-                pick, kind = group[0], "bigger"
             else:
                 pick, kind = None, "same news, no better source"
         for it in group:
@@ -2048,9 +2047,7 @@ def alert_text(it, now):
     if following and kind == "development" and it.get("new_fact"):
         meta.append("New: " + it["new_fact"])
     elif following and kind == "source":
-        meta.append("now reported by a major outlet")
-    elif following and kind == "bigger":
-        meta.append("bigger than first reported")
+        meta.append("now confirmed by a major outlet")
     elif following:
         meta.append("update")
     if age >= 20:

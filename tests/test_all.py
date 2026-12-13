@@ -528,10 +528,15 @@ class StoryGate(unittest.TestCase):
         self.assertEqual((len(got), got[0]["alert_kind"]), (1, "source"))
         self.assertEqual(N.story_gate([self.art("Sale reversed, sources say", 4, source="The Globe and Mail")], log, NOW + 900), [])
 
-    def test_a_higher_rating_alerts(self):
+    def test_a_higher_rating_alone_does_not_alert(self):
         log = {}
         N.story_gate([self.art("Deal near", 4)], log, NOW)
-        self.assertEqual(N.story_gate([self.art("Deal near, again", 5)], log, NOW + 600)[0]["alert_kind"], "bigger")
+        self.assertEqual(N.story_gate([self.art("Deal near, again", 5, source="CTV News")], log, NOW + 600), [])
+
+    def test_a_trusted_outlet_repeating_a_trusted_outlet_is_silent(self):
+        log = {}
+        N.story_gate([self.art("Plant sale reversed", 4, source="The Logic")], log, NOW)
+        self.assertEqual(N.story_gate([self.art("Stellantis reverses sale", 4, source="CBC")], log, NOW + 600), [])
 
     def test_daily_ceiling(self):
         log, sent = {}, 0
