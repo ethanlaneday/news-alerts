@@ -911,6 +911,9 @@ When a story lists ALREADY ALERTED headlines, be strict: true only if this item 
 them states (the deal being signed after reports it was near; the dollar figure; a vote result; a date). The same \
 fact from another outlet, in other words, in another language, or with reaction or analysis added, is false. \
 When several items in this list report the same thing, mark only the first as a development.
+- "new_fact": when "development" is true for an item that belongs to an on-file story, the one concrete fact it adds, \
+in at most 12 words ("agreement signed by all four parties", "governments to pay $159 million a year"). If you cannot \
+name such a fact, "development" is false and this is an empty string. Empty for items that start a new story.
 - "story": a 2-6 word name for the story, specific enough to tell it from its neighbours ("U.S. auto tariff talks", \
 not "Trade talks"); reuse the on-file name when thread >= 0.
 Rate "level" on the item's own news value; being a repeat is expressed by "development": false, not by a low level. \
@@ -931,8 +934,8 @@ AI_SCHEMA = {
         "properties": {"id": {"type": "integer"}, "level": {"type": "integer"},
                        "summary": {"type": "string"}, "why": {"type": "string"},
                        "thread": {"type": "integer"}, "same_as": {"type": "integer"},
-                       "development": {"type": "boolean"}, "story": {"type": "string"}},
-        "required": ["id", "level", "summary", "why", "thread", "same_as", "development", "story"],
+                       "development": {"type": "boolean"}, "new_fact": {"type": "string"}, "story": {"type": "string"}},
+        "required": ["id", "level", "summary", "why", "thread", "same_as", "development", "new_fact", "story"],
         "additionalProperties": False}}},
     "required": ["ratings"], "additionalProperties": False,
 }
@@ -1067,9 +1070,12 @@ def ai_score(items, already_sent=(), stories=()) -> bool:
             items[i]["summary"] = r.get("summary", "").strip()[:320]
             items[i]["by_ai"] = True
             items[i]["development"] = bool(r.get("development", True))
+            items[i]["new_fact"] = re.sub(r"\s+", " ", str(r.get("new_fact") or "")).strip()[:120]
             items[i]["story"] = (r.get("story") or "").strip()[:60]
             th, sa = r.get("thread", -1), r.get("same_as", -1)
             if isinstance(th, int) and 0 <= th < len(stories) and fits_story(items[i], stories[th]):
+                if not items[i]["new_fact"]:   # no fact named: it is not a development
+                    items[i]["development"] = False
                 items[i]["thread"] = stories[th]["tid"]
                 items[i]["story"] = stories[th]["story"] or items[i]["story"]
                 items[i]["joined"] = True
@@ -1763,6 +1769,42 @@ def check_urls(urls):
     return 0
 
 
+def replay_story(thread):
+    """Diagnostic: run one story's published articles back through Claude and the alert rules, in the
+    order they arrived, and print which would alert. Sends nothing and changes nothing."""
+    news = json.loads(fetch("https://raw.githubusercontent.com/ethanlaneday/news-alerts/news-data/news.json"))
+    arts = sorted((i for i in news["items"] if i.get("thread") == thread), key=lambda i: i["seen"])
+    if not arts:
+        print("REPLAY no articles for that story")
+        return 0
+    topic = next((t for t in TOPICS if t["label"] == arts[0]["topic"]), TOPICS[0])
+    name = next((i["story"] for i in arts if i.get("story")), arts[0]["title"][:60])
+    runs, log, shown, sent = {}, {}, [], 0
+    for i in arts:
+        runs.setdefault(int(i["seen"] // 300), []).append(i)
+    for k in sorted(runs):
+        now = k * 300 + 150
+        batch = [{"title": i["title"], "desc": i.get("summary", ""), "source": i["source"], "ts": i["published"], "link": i["link"],
+                  "guid": i["id"], "topic": topic} for i in runs[k]]
+        stories = [{"tid": thread, "story": name, "assoc": topic["assoc"], "titles": shown[-3:][::-1],
+                    "alerted": [(a[4] or a[2]) for a in log.get(thread, [])][-8:]}] if shown else []
+        if not ai_score(batch, (), stories):
+            print("REPLAY Claude unavailable")
+            return 1
+        for it in batch:
+            apply_outlet_rules(it, after_ai=True)
+            if not it.get("joined"):
+                it["development"] = not shown   # the story's very first article
+            it["thread"] = thread
+            shown.append((strip_source(it["title"]), now))
+        for it in story_gate([it for it in batch if it["level"] >= ALERT_MIN_LEVEL], log, now):
+            sent += 1
+            when = datetime.fromtimestamp(now, ZoneInfo("America/Toronto")).strftime("%b %d %H:%M")
+            print(f"REPLAY {when} L{it['level']} {it['alert_kind']:<11} {it['source'][:20]:<20} | {strip_source(it['title'])[:75]} | fact: {it.get('new_fact', '')}")
+    print(f"REPLAY {len(arts)} articles -> {sent} alerts")
+    return 0
+
+
 def probe(urls):
     """Diagnostic: fetch each URL from the runner and print what comes back."""
     if urls.strip() == "gazette-debug":
@@ -1801,6 +1843,8 @@ def probe(urls):
         return 0
     if urls.strip().startswith("check "):
         return check_urls(urls.split()[1:])
+    if urls.strip().startswith("replay-story "):
+        return replay_story(urls.split()[1])
     if urls.strip() == "breaking":
         import breaking
         return breaking.debug(sys.modules[__name__])
@@ -1926,44 +1970,94 @@ def save_go_links(news_path, items, now):
 
 
 # ------------------------------ one story, few alerts ------------------------------
-# A big event is reported by dozens of outlets over a day. Each article is filed under its story on
-# the page, but the phone should hear about the story when it starts and when it really moves, not
-# once per outlet. Per story: one alert per run; then nothing for two hours unless the new article is
-# rated higher than anything already alerted; at most three alerts in twelve hours.
-STORY_COOLDOWN_MIN = 120
-STORY_MAX_ALERTS = 3
-STORY_WINDOW_HOURS = 12
+# A big event is reported by dozens of outlets over a day. Every article is filed under its story on
+# the page, but the phone should only hear about a story again for a reason:
+#   - it develops the story: Claude names a concrete new fact, and that fact is not one already alerted;
+#   - it is a better source: a more reliable outlet now reports what a lesser one was alerted for;
+#   - it is rated higher than anything alerted for the story in the last day.
+# One alert per story per run, and a ceiling per day as a backstop against a runaway story.
+STORY_MAX_PER_DAY = 8
+FACT_STOP = set("""the and for with from that this has have had are was were will would its his her their about after over
+into than not but new says said say report reports reported sources source deal story news canada canadian""".split())
+
+
+def fact_words(text: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9$%.][a-z0-9$%.\-]+", text.lower()) if len(w) >= 3 and w not in FACT_STOP}
+
+
+def same_fact(a: str, b: str) -> bool:
+    x, y = fact_words(a), fact_words(b)
+    shared = len(x & y)
+    return shared >= 2 and shared / max(1, min(len(x), len(y))) >= 0.6
 
 
 def story_gate(to_send, log, now):
-    """Thin out alerts so each story is heard from sparingly. `log` maps story -> [[time, level, headline]]
-    and is updated. Returns the items that may alert; the others get it['no_alert'] set to the reason."""
+    """Decide which articles may alert. `log` maps story -> [[time, level, headline, outlet tier, fact, kind]]
+    and is updated. Allowed items get it['alert_kind'] ('new', 'development', 'source' or 'bigger');
+    the others get it['no_alert'] set to the reason."""
     by_story, allowed = {}, []
     for it in to_send:
         by_story.setdefault(it.get("thread") or item_id(it), []).append(it)
     for tid, group in by_story.items():
         group.sort(key=lambda i: (-i["level"], -outlet_tier(i), i["ts"]))
-        best = group[0]
-        for it in group[1:]:
-            it["no_alert"] = "same story as another alert in this run"
-        prior = [a for a in log.get(tid, []) if now - a[0] < STORY_WINDOW_HOURS * 3600]
-        day = [a for a in log.get(tid, []) if now - a[0] < 24 * 3600]
-        if prior or day:
-            # "Rated higher" is judged against the whole last day, so a second CRITICAL thirteen hours
-            # after the first does not count as an escalation.
-            bigger = best["level"] > max(a[1] for a in day)
-            spaced = (best.get("development", True) and now - max(a[0] for a in day) >= STORY_COOLDOWN_MIN * 60
-                      and len(prior) < STORY_MAX_ALERTS)
-            if not (bigger or spaced):
-                best["no_alert"] = "this story was alerted recently"
-                continue
-        log.setdefault(tid, []).append([int(now), best["level"], strip_source(best["title"])[:140]])
-        allowed.append(best)
+        prior = [a + [1, "", "new"][len(a) - 3:] for a in log.get(tid, []) if now - a[0] < 24 * 3600]   # older entries are shorter
+        pick, kind = group[0], "new"
+        if prior:
+            known = [a[4] for a in prior if a[4]] + [a[2] for a in prior]
+            fresh = [it for it in group if it.get("development", True)
+                     and not any(same_fact(it.get("new_fact") or strip_source(it["title"]), k) for k in known)]
+            last_move = max((n for n, a in enumerate(prior) if a[5] in ("new", "development")), default=0)
+            best_tier_so_far = max(a[3] for a in prior[last_move:])
+            if len(prior) >= STORY_MAX_PER_DAY:
+                pick, kind = None, "this story has reached its daily limit"
+            elif fresh:
+                pick, kind = fresh[0], "development"
+            elif outlet_tier(group[0]) > best_tier_so_far and outlet_tier(group[0]) >= 2:
+                pick, kind = max(group, key=lambda i: (outlet_tier(i), i["level"])), "source"
+            elif group[0]["level"] > max(a[1] for a in prior):
+                pick, kind = group[0], "bigger"
+            else:
+                pick, kind = None, "same news, no better source"
+        for it in group:
+            if it is not pick:
+                it["no_alert"] = kind if pick is None else "same story as another alert in this run"
+        if pick is None:
+            continue
+        pick["alert_kind"] = kind
+        log.setdefault(tid, []).append([int(now), pick["level"], strip_source(pick["title"])[:140], outlet_tier(pick),
+                                        (pick.get("new_fact") or "")[:120], kind])
+        allowed.append(pick)
     for tid in list(log):
         log[tid] = [a for a in log[tid] if now - a[0] < 48 * 3600]
         if not log[tid]:
             del log[tid]
     return allowed
+
+
+def alert_text(it, now):
+    """(title, body) of a phone alert. The title is a short label that always fits on one line; the
+    body leads with the full headline, then why it matters, then the outlet and what kind of alert it is."""
+    name = LEVELS[it["level"]][0]
+    assoc = it["topic"]["assoc"]
+    label = it["topic"]["label"] if it["topic"]["label"] != assoc else ""
+    kind = it.get("alert_kind", "new")
+    following = it.get("joined") and it.get("story")
+    title = " · ".join(x for x in (assoc, name, it["story"] if following else label) if x)
+    age = max(0, int((now - it["ts"]) / 60))
+    meta = [it["source"]]
+    if following and kind == "development" and it.get("new_fact"):
+        meta.append("New: " + it["new_fact"])
+    elif following and kind == "source":
+        meta.append("now reported by a major outlet")
+    elif following and kind == "bigger":
+        meta.append("bigger than first reported")
+    elif following:
+        meta.append("update")
+    if age >= 20:
+        meta.append(f"published {age} min ago" if age < 120 else f"published {age // 60} h ago")
+    why = it["why"] if it.get("by_ai") else ""
+    lines = [strip_source(it["title"]), ("Why: " + why) if why else "", " · ".join(x for x in meta if x)]
+    return title, "\n".join(x for x in lines if x)
 
 
 # ------------------------------- health check --------------------------------
@@ -2130,7 +2224,7 @@ def main() -> int:
     # What each story has already been alerted about, so Claude can tell a new fact from a new outlet.
     story_alerts = state.setdefault("story_alerts", {})
     for g in stories:
-        g["alerted"] = [a[2] for a in story_alerts.get(g["tid"], []) if now - a[0] < 24 * 3600][-6:]
+        g["alerted"] = [(a[4] if len(a) > 4 and a[4] else a[2]) for a in story_alerts.get(g["tid"], []) if now - a[0] < 24 * 3600][-8:]
     ai_ok = bool(cands) and ai_score(cands[:40], already, stories)
     if ai_ok:
         for it in cands[:40]:
@@ -2199,21 +2293,12 @@ def main() -> int:
     n_send = min(MAX_PER_RUN, len(first))
     to_send = first + later
     for it in to_send[:n_send]:
-        name, tag = LEVELS[it["level"]]
-        age = max(0, int((now - it["ts"]) / 60))
-        when = f"{age} min ago" if age < 120 else f"{age // 60} h ago"
+        tag = LEVELS[it["level"]][1]
         assoc = it["topic"]["assoc"]
-        label = it["topic"]["label"] if it["topic"]["label"] != assoc else ""
-        meta = " · ".join(x for x in (label, it["source"], when) if x)
-        if it.get("joined") and it.get("story"):
-            meta += f"\nUpdate on: {it['story']}"
-        if it.get("by_ai"):
-            lines = [meta, it.get("summary", ""), "Why it matters: " + it["why"]]
-        else:
-            lines = [meta, snippet(it), "Signals: " + it["why"]]
-        send(server, topic, f"{assoc} · {name} · {strip_source(it['title'])}", "\n".join(x for x in lines if x),
+        title, body = alert_text(it, now)
+        send(server, topic, title, body,
              click=PAGE_URL + "go.html?go=" + item_id(it) if news_path else it["link"],
-             priority=max(1, min(5, it["level"])), tags=[ASSOCS[assoc]["emoji"], tag])
+             priority=max(1, min(5, it["level"])), tags=[tag])
         print(f"sent L{it['level']} [{it['topic']['key']}]:", it["title"], "|", it["why"])
     # General breaking news: events that several major outlets are leading with (see breaking.py).
     if not feed_override:

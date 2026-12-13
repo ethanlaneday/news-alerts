@@ -489,8 +489,10 @@ class Breaking(unittest.TestCase):
 
 
 class StoryGate(unittest.TestCase):
-    def art(self, title, level=4, dev=True, thread="T1", source="CBC"):
-        return {"title": title, "level": level, "development": dev, "thread": thread, "source": source, "ts": NOW, "link": "https://x/" + title}
+    def art(self, title, level=4, dev=False, fact="", thread="T1", source="CBC"):
+        return {"title": title, "level": level, "development": dev, "new_fact": fact, "thread": thread, "source": source,
+                "ts": NOW, "link": "https://x/" + title, "topic": {"assoc": "CADA", "label": "Plants", "key": "plants"},
+                "why": "Keeps Brampton jobs.", "by_ai": True, "joined": True, "story": "Stellantis Brampton plant sale"}
 
     def titles(self, items):
         return [i["title"] for i in items]
@@ -501,28 +503,60 @@ class StoryGate(unittest.TestCase):
         self.assertEqual(self.titles(N.story_gate(batch, log, NOW)), ["Deal near: CBC", "Other story"])
         self.assertTrue(batch[0]["no_alert"])
 
-    def test_other_outlets_reports_do_not_alert_again(self):
+    def test_same_news_from_an_equal_outlet_is_silent_however_much_later(self):
         log = {}
-        N.story_gate([self.art("Deal near", 5)], log, NOW)
-        for minutes in (10, 45, 100):   # more outlets, even marked as developments, inside two hours
-            self.assertEqual(N.story_gate([self.art(f"Deal near, says outlet {minutes}", 5)], log, NOW + minutes * 60), [])
+        N.story_gate([self.art("Deal near to avert plant sale", 5)], log, NOW)
+        for hours in (0.2, 3, 9):
+            again = self.art("Governments close to deal on plant sale", 5, source="CTV News")
+            self.assertEqual(N.story_gate([again], log, NOW + hours * 3600), [])
 
-    def test_real_movement_still_gets_through(self):
+    def test_a_named_new_fact_alerts_at_once_but_only_once(self):
+        log = {}
+        N.story_gate([self.art("Deal near to avert plant sale", 4)], log, NOW)
+        signed = self.art("Stellantis signs three-year agreement", 4, dev=True, fact="three-year agreement signed by all four parties")
+        got = N.story_gate([signed], log, NOW + 300)
+        self.assertEqual((len(got), got[0]["alert_kind"]), (1, "development"))
+        echo = self.art("Agreement signed, says union", 4, dev=True, fact="agreement signed by four parties, three-year term", source="CTV News")
+        self.assertEqual(N.story_gate([echo], log, NOW + 600), [])
+        money = self.art("Governments to pay $159M a year", 4, dev=True, fact="governments to pay $159 million a year")
+        self.assertEqual(len(N.story_gate([money], log, NOW + 900)), 1)
+
+    def test_a_better_source_alerts_once(self):
+        log = {}
+        N.story_gate([self.art("Plant sale reversed", 4, source="Tiny Blog")], log, NOW)
+        got = N.story_gate([self.art("Stellantis reverses sale", 4, source="CBC")], log, NOW + 600)
+        self.assertEqual((len(got), got[0]["alert_kind"]), (1, "source"))
+        self.assertEqual(N.story_gate([self.art("Sale reversed, sources say", 4, source="The Globe and Mail")], log, NOW + 900), [])
+
+    def test_a_higher_rating_alerts(self):
         log = {}
         N.story_gate([self.art("Deal near", 4)], log, NOW)
-        self.assertEqual(len(N.story_gate([self.art("Deal signed", 5)], log, NOW + 600)), 1)          # rated higher: at once
-        self.assertEqual(len(N.story_gate([self.art("Details emerge", 4)], log, NOW + 3 * 3600)), 1)  # a development, hours later
-        self.assertEqual(N.story_gate([self.art("Reaction", 4, dev=False)], log, NOW + 6 * 3600), []) # not a development
+        self.assertEqual(N.story_gate([self.art("Deal near, again", 5)], log, NOW + 600)[0]["alert_kind"], "bigger")
 
-    def test_no_more_than_three_alerts_in_twelve_hours(self):
+    def test_daily_ceiling(self):
         log, sent = {}, 0
-        for hour in range(0, 12, 2):
-            sent += len(N.story_gate([self.art(f"Update {hour}", 4)], log, NOW + hour * 3600 + 60))
-        self.assertEqual(sent, N.STORY_MAX_ALERTS)
+        facts = ["agreement signed", "governments pay $159 million yearly", "union ratifies contract", "minister resigns over file",
+                 "court blocks transfer", "production restarts in March", "buyer withdraws lawsuit", "premier pledges retraining fund",
+                 "parliament committee summons executives", "shifts recalled for 1,200 workers", "auditor opens review", "tariff exemption granted"]
+        for n, fact in enumerate(facts):
+            sent += len(N.story_gate([self.art(f"Step {n}: {fact}", 4, dev=True, fact=fact)], log, NOW + n * 600))
+        self.assertEqual(sent, N.STORY_MAX_PER_DAY)
 
     def test_a_story_with_no_thread_is_left_alone(self):
         a, b = self.art("One", thread=None), self.art("Two", thread=None)
         self.assertEqual(len(N.story_gate([a, b], {}, NOW)), 2)
+
+    def test_alert_wording(self):
+        it = self.art("Stellantis signs three-year agreement - CBC", 4, dev=True, fact="agreement signed by all four parties")
+        it["alert_kind"] = "development"
+        title, body = N.alert_text(it, NOW)
+        self.assertEqual(title, "CADA · HIGH · Stellantis Brampton plant sale")
+        self.assertEqual(body.split("\n"), ["Stellantis signs three-year agreement", "Why: Keeps Brampton jobs.",
+                                            "CBC · New: agreement signed by all four parties"])
+        first = dict(self.art("Canada and U.S. unlikely to sign trade deal at G20", 4), joined=False, story="", ts=NOW - 45 * 60)
+        title, body = N.alert_text(first, NOW)
+        self.assertEqual(title, "CADA · HIGH · Plants")
+        self.assertTrue(body.endswith("CBC · published 45 min ago"))
 
 
 class Icons(unittest.TestCase):

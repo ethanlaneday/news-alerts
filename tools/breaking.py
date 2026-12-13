@@ -260,7 +260,7 @@ def run(state, now, na, quiet, held, sent_recent, notify, fronts=None, asker=Non
             print(f"  breaking, held until morning: {headline}")
             continue
         try:
-            notify(f"BREAKING · {headline}", (summary + "\n" if summary else "") + f"{label} · leading {names}",
+            notify(f"BREAKING · {label}", headline + "\n" + (summary + "\n" if summary else "") + f"Leading {names}",
                    na.PAGE_URL + "go.html?go=" + na.item_id(it), 5 if exceptional else 4)
             print(f"sent BREAKING ({len(c['outlets'])} outlets): {headline}")
         except Exception as e:
